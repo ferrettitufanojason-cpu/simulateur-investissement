@@ -6,6 +6,8 @@ Lancement : streamlit run app.py
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
@@ -359,6 +361,19 @@ def onglet_montecarlo(params: ParametresSimulation, saisie: dict) -> None:
     afficher_figure(graphiques.figure_distribution(finaux, total, devise, "Distribution des capitaux finaux simulés"))
 
 
+# --- Onglet Méthodologie -----------------------------------------------------------------
+
+FICHIER_METHODOLOGIE = Path(__file__).with_name("METHODOLOGIE.md")
+
+
+def onglet_methodologie() -> None:
+    """Affiche METHODOLOGIE.md : une seule source pour le dépôt et l'application."""
+    try:
+        st.markdown(FICHIER_METHODOLOGIE.read_text(encoding="utf-8"))
+    except OSError:
+        st.error("Le fichier METHODOLOGIE.md est introuvable à côté de app.py.")
+
+
 # --- Page principale ------------------------------------------------------------------
 
 
@@ -367,13 +382,15 @@ def main() -> None:
     st.caption("Outil pédagogique. Ce n'est pas un conseil financier. Les rendements passés ne garantissent pas les rendements futurs.")
     saisie = panneau_lateral()
     params, scenarios = construire_parametres(saisie)
-    projection, historique, mc = st.tabs(["Projection", "Backtest historique", "Monte-Carlo"])
+    projection, historique, mc, methodo = st.tabs(["Projection", "Backtest historique", "Monte-Carlo", "Méthodologie"])
     with projection:
         onglet_projection(params, scenarios, saisie)
     with historique:
         onglet_backtest(params, scenarios, saisie)
     with mc:
         onglet_montecarlo(params, saisie)
+    with methodo:
+        onglet_methodologie()
 
 
 main()
