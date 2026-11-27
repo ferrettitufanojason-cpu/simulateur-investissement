@@ -7,18 +7,21 @@ Lancement : streamlit run app.py
 from __future__ import annotations
 
 import matplotlib.pyplot as plt
+import numpy as np
 import pandas as pd
 import streamlit as st
 
 from simulateur import graphiques
-from simulateur.fiscalite import ParametresFiscaux, TypeCompte
+from simulateur.backtest import backtest, fenetres_glissantes, reference_rendement_fixe
+from simulateur.donnees import INDICES, DonneesIndisponibles, charger_prix_mensuels, rendements_mensuels
+from simulateur.fiscalite import ParametresFiscaux, TypeCompte, impot_si_retrait
 from simulateur.modele import (
     LIBELLES_COLONNES,
     ParametresSimulation,
     Scenario,
     exporter_csv,
     formater_montant,
-    formater_nombre,
+    formater_pourcentage,
     simuler_deterministe,
 )
 
@@ -171,6 +174,111 @@ def onglet_projection(params: ParametresSimulation, scenarios: list[Scenario], s
     )
 
 
+# --- Onglet Backtest ----------------------------------------------------------------------
+
+
+@st.cache_data(ttl=24 * 3600, show_spinner="Chargement des données historiques…")
+def prix_historiques(ticker: str) -> tuple[pd.Series, str]:
+    """Mise en cache Streamlit (24 h) au-dessus du cache CSV de simulateur.donnees."""
+    return charger_prix_mensuels(ticker)
+
+
+def charger_rendements(libelle: str) -> tuple[pd.Series, str] | None:
+    """Rendements mensuels de l'indice choisi, ou None (avec message) si indisponibles."""
+    try:
+        prix, source = prix_historiques(INDICES[libelle])
+        return rendements_mensuels(prix), source
+    except (DonneesIndisponibles, ValueError) as erreur:
+        st.error(f"Données indisponibles : {erreur}")
+        return None
+
+
+def avertissement_devise(ticker: str, devise: str) -> None:
+    devise_indice = "CAD" if ticker.endswith(".TO") or ticker == "^GSPTSE" else "USD"
+    if devise_indice != devise:
+        st.warning(
+            f"Cet indice est coté en {devise_indice} : les rendements sont ceux de la devise d'origine, "
+            f"sans conversion en {devise}. Les variations de change ne sont pas modélisées."
+        )
+
+
+def onglet_backtest(params: ParametresSimulation, scenarios: list[Scenario], saisie: dict) -> None:
+    devise = saisie["devise"]
+    libelle = st.selectbox("Indice ou ETF", list(INDICES), key="indice_bt")
+    charge = charger_rendements(libelle)
+    if charge is None:
+        return
+    rendements, source = charge
+    st.caption(
+        f"Source : {source}. {len(rendements)} mois de rendements, "
+        f"de {rendements.index[0]:%m/%Y} à {rendements.index[-1]:%m/%Y}."
+    )
+    avertissement_devise(INDICES[libelle], devise)
+    if INDICES[libelle].startswith("^"):
+        st.warning("Indice de prix : les dividendes ne sont pas inclus, ce qui sous-estime le rendement total.")
+
+    debuts_possibles = list(rendements.index[: len(rendements) - params.n_mois + 1] - pd.offsets.MonthEnd(1))
+    if not debuts_possibles:
+        annees_max = len(rendements) // 12
+        st.error(
+            f"Historique trop court pour un horizon de {params.horizon} ans : "
+            f"au plus {annees_max} ans avec cet indice. Réduisez l'horizon dans le panneau latéral."
+        )
+        return
+
+    c1, c2 = st.columns(2)
+    debut = c1.select_slider(
+        "Date de début (fin de mois)", options=debuts_possibles, value=debuts_possibles[0],
+        format_func=lambda d: f"{d:%m/%Y}",
+    )
+    nom_ref = c2.selectbox("Comparer au scénario à rendement fixe", [s.nom for s in scenarios])
+    scenario_ref = next(s for s in scenarios if s.nom == nom_ref)
+
+    res = backtest(params, rendements, debut)
+    reference = reference_rendement_fixe(params, scenario_ref.rendement_brut, res.courbe.index)
+
+    m = st.columns(4)
+    m[0].metric("Capital final", formater_montant(res.capital_final, devise))
+    m[1].metric("Total versé", formater_montant(res.total_verse, devise))
+    m[2].metric(
+        "Scénario fixe", formater_montant(reference.iloc[-1], devise),
+        delta=formater_montant(res.capital_final - reference.iloc[-1], devise),
+        help=f"Scénario « {nom_ref} » à rendement fixe. Écart affiché = backtest - scénario. Capitaux avant impôt.",
+    )
+    m[3].metric("Pire drawdown", formater_pourcentage(res.drawdown_max),
+                help="Pire baisse depuis un sommet de la valeur d'une part (net de frais).")
+    m = st.columns(4)
+    m[0].metric("Marché (%/an)", formater_pourcentage(res.rendement_annualise_marche, 2),
+                help="Pondéré par le temps, net de frais : ce qu'a fait le marché sur la période.")
+    m[1].metric("Investisseur, TRI (%/an)", formater_pourcentage(res.rendement_annualise_investisseur, 2),
+                help="Taux de rendement interne : tient compte du moment où chaque versement a été fait.")
+    if saisie["fisc"] is not None:
+        impot = float(impot_si_retrait(np.array([res.capital_final]), np.array([res.total_verse]), saisie["fisc"])[0])
+        m[2].metric("Après impôt", formater_montant(res.capital_final - impot, devise))
+    afficher_figure(graphiques.figure_backtest(res.courbe, reference, devise))
+
+    st.subheader("Toutes les fenêtres glissantes")
+    st.caption(
+        f"Pour chaque date de départ possible, résultat final après {params.horizon} ans. "
+        "Les fenêtres se chevauchent fortement : ce ne sont pas des observations indépendantes, "
+        "et l'historique ne contient que quelques périodes réellement distinctes."
+    )
+    fen = fenetres_glissantes(params, rendements)
+    finaux = fen["capital_final"].to_numpy()
+    total = float(fen["total_verse"].iloc[0])
+    pire, meilleur = fen.loc[fen["capital_final"].idxmin()], fen.loc[fen["capital_final"].idxmax()]
+    m = st.columns(4)
+    m[0].metric("Minimum", formater_montant(pire["capital_final"], devise), help=f"Départ en {pire['date_debut']:%m/%Y}")
+    m[1].metric("Médiane", formater_montant(float(np.median(finaux)), devise))
+    m[2].metric("Maximum", formater_montant(meilleur["capital_final"], devise), help=f"Départ en {meilleur['date_debut']:%m/%Y}")
+    m[3].metric(
+        "Sous le total versé", formater_pourcentage(float(np.mean(finaux < total))),
+        help="Part des fenêtres qui finissent avec moins que le total versé.",
+    )
+    st.write(f"{len(fen)} fenêtres de {params.horizon} ans ; total versé : {formater_montant(total, devise)}.")
+    afficher_figure(graphiques.figure_distribution(finaux, total, devise, "Distribution des capitaux finaux historiques"))
+
+
 # --- Page principale ------------------------------------------------------------------
 
 
@@ -179,9 +287,11 @@ def main() -> None:
     st.caption("Outil pédagogique. Ce n'est pas un conseil financier. Les rendements passés ne garantissent pas les rendements futurs.")
     saisie = panneau_lateral()
     params, scenarios = construire_parametres(saisie)
-    (projection,) = st.tabs(["Projection"])
+    projection, historique = st.tabs(["Projection", "Backtest historique"])
     with projection:
         onglet_projection(params, scenarios, saisie)
+    with historique:
+        onglet_backtest(params, scenarios, saisie)
 
 
 main()
