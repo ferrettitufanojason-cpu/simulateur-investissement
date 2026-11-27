@@ -6,7 +6,7 @@ S'il échoue (pas de réseau, ticker indisponible…), on se replie sur le cache
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Callable
 
@@ -74,9 +74,17 @@ def charger_prix_mensuels(
     dossier: Path = DOSSIER_DATA,
     telecharger: Callable[[str], pd.Series] = telecharger_yfinance,
     hors_ligne: bool = False,
+    age_max_cache: timedelta = timedelta(days=1),
 ) -> tuple[pd.Series, str]:
-    """Prix mensuels et description de la source utilisée (téléchargement ou cache)."""
+    """Prix mensuels et description de la source utilisée (téléchargement ou cache).
+
+    Un cache de moins de `age_max_cache` est utilisé directement, sans réseau : les données
+    étant mensuelles, un téléchargement par jour suffit largement.
+    """
     chemin = chemin_cache(ticker, dossier)
+    if chemin.exists() and datetime.now() - datetime.fromtimestamp(chemin.stat().st_mtime) < age_max_cache:
+        date = datetime.fromtimestamp(chemin.stat().st_mtime)
+        return lire_cache(chemin), f"Yahoo Finance via yfinance, téléchargé le {date:%d/%m/%Y}"
     erreur_reseau: Exception | None = None
     if not hors_ligne:
         try:

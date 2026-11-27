@@ -1,5 +1,7 @@
 """Tests du backtest et du chargement des données (sans réseau : séries synthétiques)."""
 
+from datetime import timedelta
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -113,7 +115,14 @@ def test_repli_sur_le_cache(tmp_path):
     def echec(_):
         raise ConnectionError("pas de réseau")
 
-    serie_cache, source_cache = charger_prix_mensuels("TEST", tmp_path, telecharger=echec)
+    # Cache récent : utilisé directement, sans appel réseau.
+    serie_recente, _ = charger_prix_mensuels("TEST", tmp_path, telecharger=echec)
+    np.testing.assert_allclose(serie_recente.to_numpy(), serie.to_numpy())
+
+    # Cache jugé périmé : on tente le réseau, qui échoue, puis on se replie sur le cache.
+    serie_cache, source_cache = charger_prix_mensuels(
+        "TEST", tmp_path, telecharger=echec, age_max_cache=timedelta(0)
+    )
     assert "cache local" in source_cache
     np.testing.assert_allclose(serie_cache.to_numpy(), serie.to_numpy())
 
