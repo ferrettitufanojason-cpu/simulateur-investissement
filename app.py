@@ -21,9 +21,11 @@ from simulateur.modele import (
     Scenario,
     exporter_csv,
     formater_montant,
+    formater_nombre,
     formater_pourcentage,
     simuler_deterministe,
 )
+from simulateur.montecarlo import ParametresMC, probabilite_atteindre, probabilite_sous, simuler_mc
 
 st.set_page_config(page_title="Simulateur d'investissement", page_icon="📈", layout="wide")
 
@@ -279,6 +281,84 @@ def onglet_backtest(params: ParametresSimulation, scenarios: list[Scenario], sai
     afficher_figure(graphiques.figure_distribution(finaux, total, devise, "Distribution des capitaux finaux historiques"))
 
 
+# --- Onglet Monte-Carlo ------------------------------------------------------------------
+
+
+def onglet_montecarlo(params: ParametresSimulation, saisie: dict) -> None:
+    devise, fisc = saisie["devise"], saisie["fisc"]
+    c1, c2, c3 = st.columns(3)
+    loi = c1.radio(
+        "Loi des rendements", ["lognormale", "normale", "bootstrap"],
+        format_func={"lognormale": "Lognormale", "normale": "Normale", "bootstrap": "Bootstrap historique"}.get,
+    )
+    historiques = None
+    moyenne, volatilite, bloc = 0.07, 0.15, 12
+    if loi == "bootstrap":
+        libelle = c2.selectbox("Historique utilisé", list(INDICES), key="indice_mc")
+        charge = charger_rendements(libelle)
+        if charge is None:
+            return
+        rendements, source = charge
+        historiques = rendements.to_numpy()
+        bloc = c3.number_input("Taille des blocs (mois)", 1, 60, 12,
+                               help="1 = mois tirés indépendamment. Des blocs plus longs conservent "
+                                    "une partie de l'enchaînement des rendements (krachs, reprises).")
+        st.caption(
+            f"Source : {source}. {len(historiques)} mois tirés avec remise. Le bootstrap suppose que l'avenir "
+            "ressemblera à cette période : un historique court ou exceptionnel (ex. actions américaines "
+            "depuis 1993) donne des résultats optimistes."
+        )
+    else:
+        moyenne = c2.number_input("Rendement annuel moyen (%)", -20.0, 30.0, 7.0, 0.5) / 100
+        volatilite = c3.number_input("Volatilité annuelle (%)", 0.0, 60.0, 15.0, 0.5,
+                                     help="Écart-type des rendements annuels. Actions mondiales : souvent 15 à 20 %.") / 100
+    c1, c2, c3 = st.columns(3)
+    n_traj = c1.select_slider("Trajectoires", options=[5_000, 10_000, 20_000], value=5_000)
+    graine_fixe = c2.checkbox("Graine fixe (résultats reproductibles)", value=True)
+    graine = c2.number_input("Graine", 0, 2**31 - 1, 42, disabled=not graine_fixe) if graine_fixe else None
+    objectif = c3.number_input("Objectif de capital", min_value=0.0, value=250_000.0, step=10_000.0, format="%.0f")
+    objectif_reel = c3.checkbox("Objectif en dollars d'aujourd'hui")
+
+    try:
+        pmc = ParametresMC(loi=loi, moyenne=moyenne, volatilite=volatilite, n_trajectoires=n_traj,
+                           graine=None if graine is None else int(graine), taille_bloc=int(bloc))
+        res = simuler_mc(params, pmc, historiques)
+    except ValueError as erreur:
+        st.error(f"Simulation impossible : {erreur}")
+        return
+
+    finaux = res.finaux
+    total = float(res.total_verse[-1])
+    if fisc is not None:
+        finaux = finaux - impot_si_retrait(finaux, np.full_like(finaux, total), fisc)
+    deflateur = (1 + params.inflation) ** params.horizon
+    compare = finaux / deflateur if objectif_reel else finaux
+
+    p10, p50, p90 = np.percentile(finaux, [10, 50, 90])
+    m = st.columns(3)
+    m[0].metric("Percentile 10", formater_montant(p10, devise), help="10 % des trajectoires finissent sous ce montant.")
+    m[1].metric("Médiane", formater_montant(p50, devise))
+    m[2].metric("Percentile 90", formater_montant(p90, devise), help="10 % des trajectoires finissent au-dessus.")
+    m = st.columns(2)
+    m[0].metric("Probabilité d'atteindre l'objectif", formater_pourcentage(probabilite_atteindre(compare, objectif)))
+    m[1].metric("Probabilité de finir sous le total versé", formater_pourcentage(probabilite_sous(finaux, total)),
+                help=f"Total versé : {formater_montant(total, devise)} (en dollars courants, sans inflation).")
+    st.caption(
+        ("Montants finaux nets de l'impôt estimé si retrait ; la bande du graphique est avant impôt. "
+         if fisc is not None else "")
+        + f"Montants en dollars courants ; diviser par {formater_nombre(deflateur, 2)} pour obtenir des dollars d'aujourd'hui."
+    )
+    if res.n_tronques:
+        st.warning(f"Loi normale : {res.n_tronques} rendements annuels inférieurs à -99 % ont été tronqués. "
+                   "La loi normale n'est pas adaptée à une volatilité aussi forte.")
+
+    q10, q50, q90 = res.percentiles()
+    annees = np.arange(params.horizon + 1)
+    objectif_nominal = objectif * deflateur if objectif_reel else objectif
+    afficher_figure(graphiques.figure_bande_mc(annees, q10, q50, q90, res.total_verse, devise, objectif_nominal or None))
+    afficher_figure(graphiques.figure_distribution(finaux, total, devise, "Distribution des capitaux finaux simulés"))
+
+
 # --- Page principale ------------------------------------------------------------------
 
 
@@ -287,11 +367,13 @@ def main() -> None:
     st.caption("Outil pédagogique. Ce n'est pas un conseil financier. Les rendements passés ne garantissent pas les rendements futurs.")
     saisie = panneau_lateral()
     params, scenarios = construire_parametres(saisie)
-    projection, historique = st.tabs(["Projection", "Backtest historique"])
+    projection, historique, mc = st.tabs(["Projection", "Backtest historique", "Monte-Carlo"])
     with projection:
         onglet_projection(params, scenarios, saisie)
     with historique:
         onglet_backtest(params, scenarios, saisie)
+    with mc:
+        onglet_montecarlo(params, saisie)
 
 
 main()
