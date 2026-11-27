@@ -9,6 +9,8 @@ Simulateur pédagogique et interactif, écrit en Python avec Streamlit. Il montr
 
 Le projet privilégie la **rigueur** (formules documentées, 51 tests automatisés) et **l'honnêteté sur les limites** plutôt que le nombre de fonctionnalités.
 
+**▶ Essayer l'application en ligne : https://simulateur-investissement2.streamlit.app/** (sans rien installer)
+
 > Outil pédagogique : ce n'est pas un conseil financier. Les rendements passés ne garantissent pas les rendements futurs.
 
 ![Interface](docs/captures/interface.jpg)
