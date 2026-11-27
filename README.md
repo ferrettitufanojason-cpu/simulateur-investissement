@@ -11,6 +11,8 @@ Le projet privilégie la **rigueur** (formules documentées, 51 tests automatis�
 
 **▶ Essayer l'application en ligne : https://simulateur-investissement2.streamlit.app/** (sans rien installer)
 
+**📘 Nouveau en finance ? Lisez d'abord [COMPRENDRE.md](COMPRENDRE.md)**, une explication simple et chiffrée de chaque onglet.
+
 > Outil pédagogique : ce n'est pas un conseil financier. Les rendements passés ne garantissent pas les rendements futurs.
 
 ![Interface](docs/captures/interface.jpg)
