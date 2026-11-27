@@ -1,0 +1,14 @@
+# Environnement Python
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Cache local des données de marché (téléchargées via yfinance).
+# Non versionné : les données Yahoo Finance sont destinées à un usage personnel.
+data/*.csv
+
+# Divers
+.streamlit/secrets.toml
+.DS_Store
+Thumbs.db
