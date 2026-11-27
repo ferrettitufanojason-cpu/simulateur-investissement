@@ -12,3 +12,6 @@ data/*.csv
 .streamlit/secrets.toml
 .DS_Store
 Thumbs.db
+
+# Configuration locale de Claude Code
+.claude/
