@@ -11,6 +11,7 @@ import pandas as pd
 import streamlit as st
 
 from simulateur import graphiques
+from simulateur.fiscalite import ParametresFiscaux, TypeCompte
 from simulateur.modele import (
     LIBELLES_COLONNES,
     ParametresSimulation,
@@ -54,13 +55,36 @@ def panneau_lateral() -> dict:
     sb.subheader("Frais et impôt")
     appliquer = sb.toggle("Appliquer frais et impôt", value=False)
     frais = 0.0
+    fisc = None
     if appliquer:
         frais = sb.number_input("Frais de gestion annuels, RFG (%)", min_value=0.0, max_value=5.0, value=0.25, step=0.05)
+        type_compte = sb.selectbox("Type de compte", [t.value for t in TypeCompte])
+        sb.caption(
+            "Taux d'exemple, à vérifier auprès de l'ARC et de Revenu Québec. "
+            "Ils dépendent de votre revenu et changent avec les budgets."
+        )
+        taux = {}
+        if type_compte == TypeCompte.REER.value:
+            taux["taux_marginal_retrait"] = sb.number_input(
+                "Taux marginal au retrait (%)", 0.0, 100.0, 30.0, 0.5,
+                help="Taux combiné fédéral + Québec prévu au moment du retrait (souvent plus bas à la retraite).",
+            ) / 100
+        elif type_compte == TypeCompte.NON_ENREGISTRE.value:
+            taux["taux_inclusion"] = sb.number_input(
+                "Taux d'inclusion du gain en capital (%)", 0.0, 100.0, 50.0, 1.0,
+                help="Part du gain ajoutée au revenu imposable.",
+            ) / 100
+            taux["taux_marginal"] = sb.number_input("Taux marginal d'imposition (%)", 0.0, 100.0, 40.0, 0.5) / 100
+        try:
+            fisc = ParametresFiscaux(TypeCompte(type_compte), **taux)
+        except ValueError as erreur:
+            st.error(f"Paramètre fiscal invalide : {erreur}")
+            st.stop()
 
     return dict(
         devise=devise, capital=capital, versement=versement, frequence=frequence, horizon=horizon,
         inflation=inflation / 100, croissance=croissance / 100, appliquer=appliquer, frais=frais / 100,
-        scenarios=[(nom1, r1 / 100), (nom2, r2 / 100)],
+        fisc=fisc, scenarios=[(nom1, r1 / 100), (nom2, r2 / 100)],
     )
 
 
@@ -103,7 +127,7 @@ def onglet_projection(params: ParametresSimulation, scenarios: list[Scenario], s
     tableaux: dict[str, pd.DataFrame] = {}
     for sc in scenarios:
         try:
-            tableaux[sc.nom] = simuler_deterministe(params, sc)
+            tableaux[sc.nom] = simuler_deterministe(params, sc, saisie["fisc"])
         except ValueError as erreur:
             st.error(f"Scénario « {sc.nom} » : {erreur}")
             return
@@ -112,6 +136,16 @@ def onglet_projection(params: ParametresSimulation, scenarios: list[Scenario], s
         "Rendement fixe chaque année : c'est une simplification. Les marchés réels fluctuent "
         "(voir les onglets Backtest et Monte-Carlo)."
     )
+    fisc = saisie["fisc"]
+    if fisc is not None:
+        st.info(
+            f"Compte {fisc.type_compte.value} : « capital net » = capital après frais, moins l'impôt qui serait dû "
+            "si tout était retiré à la fin de l'année."
+            + (" La déduction fiscale des cotisations REER n'est pas modélisée : cela sous-estime l'avantage du REER."
+               if fisc.type_compte is TypeCompte.REER else "")
+            + (" Les distributions imposables chaque année (dividendes, intérêts) ne sont pas modélisées : "
+               "cela surestime le résultat." if fisc.type_compte is TypeCompte.NON_ENREGISTRE else "")
+        )
     colonnes = st.columns(len(tableaux))
     for col, (nom, t) in zip(colonnes, tableaux.items()):
         fin = t.iloc[-1]

@@ -12,6 +12,8 @@ from typing import Literal
 import numpy as np
 import pandas as pd
 
+from simulateur.fiscalite import ParametresFiscaux, impot_si_retrait
+
 Frequence = Literal["mensuel", "annuel"]
 HORIZON_MAX = 50
 
@@ -121,27 +123,43 @@ def facteur_deflation(inflation: float, horizon: int) -> np.ndarray:
     return (1.0 + inflation) ** np.arange(horizon + 1)
 
 
-def simuler_deterministe(params: ParametresSimulation, scenario: Scenario) -> pd.DataFrame:
+def tableau_annuel(
+    params: ParametresSimulation, capital_annuel: np.ndarray, fisc: ParametresFiscaux | None = None
+) -> pd.DataFrame:
+    """Construit le tableau annuel à partir du capital (avant impôt) des années 0..horizon.
+
+    « capital » est le capital net de frais et de l'impôt qui serait dû en cas de retrait total.
+    """
+    total = total_verse_annuel(params)
+    impot = np.zeros_like(capital_annuel) if fisc is None else impot_si_retrait(capital_annuel, total, fisc)
+    net = capital_annuel - impot
+    return pd.DataFrame(
+        {
+            "annee": np.arange(params.horizon + 1),
+            "total_verse": total,
+            "capital_avant_impot": capital_annuel,
+            "impot": impot,
+            "capital": net,
+            "plus_value": net - total,
+            "capital_reel": net / facteur_deflation(params.inflation, params.horizon),
+        }
+    )
+
+
+def simuler_deterministe(
+    params: ParametresSimulation, scenario: Scenario, fisc: ParametresFiscaux | None = None
+) -> pd.DataFrame:
     """Tableau annuel (années 0..horizon) à rendement fixe.
 
     Rendement net = rendement brut - frais (approximation documentée dans METHODOLOGIE.md).
-    Colonnes : annee, total_verse, capital, plus_value, capital_reel.
+    Colonnes : annee, total_verse, capital_avant_impot, impot, capital, plus_value, capital_reel.
     """
     r_net = scenario.rendement_brut - params.frais
     mensuel = taux_mensuel(r_net)
     versements = calendrier_versements(params)
     rendements = np.full((1, params.n_mois), mensuel)
     capital = trajectoires(params.capital_initial, versements, rendements)[0, ::12]
-    total = total_verse_annuel(params)
-    return pd.DataFrame(
-        {
-            "annee": np.arange(params.horizon + 1),
-            "total_verse": total,
-            "capital": capital,
-            "plus_value": capital - total,
-            "capital_reel": capital / facteur_deflation(params.inflation, params.horizon),
-        }
-    )
+    return tableau_annuel(params, capital, fisc)
 
 
 # --- Formatage à la française -------------------------------------------------
