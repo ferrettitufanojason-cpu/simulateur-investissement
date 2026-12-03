@@ -6,6 +6,7 @@ Lancement : streamlit run app.py
 
 from __future__ import annotations
 
+import io
 from pathlib import Path
 
 import matplotlib.pyplot as plt
@@ -71,12 +72,25 @@ ENTETE = """
 # --- Petits composants réutilisables ---------------------------------------------------
 
 
-def afficher_graphique(fig, explication: str) -> None:
+@st.cache_data(max_entries=64, show_spinner=False)
+def png(fabrique: str, *args, **kwargs) -> bytes:
+    """Dessine un graphique de `simulateur.graphiques` et le garde en mémoire (PNG).
+
+    Le dessin Matplotlib est l'étape la plus lente de la page : avec ce cache, un graphique
+    déjà dessiné pour les mêmes données s'affiche instantanément.
+    """
+    fig = getattr(graphiques, fabrique)(*args, **kwargs)
+    tampon = io.BytesIO()
+    fig.savefig(tampon, format="png", dpi=150, transparent=True)
+    plt.close(fig)
+    return tampon.getvalue()
+
+
+def afficher_graphique(image: bytes, explication: str) -> None:
     """Graphique à gauche (taille raisonnable), explication « comment lire » à droite."""
     gauche, droite = st.columns([5, 3], gap="large", vertical_alignment="center")
     with gauche:
-        st.pyplot(fig, clear_figure=True)
-        plt.close(fig)
+        st.image(image, width="stretch")
     with droite:
         with st.container(border=True):
             st.markdown(explication, unsafe_allow_html=True)
@@ -232,7 +246,7 @@ def onglet_projection(params: ParametresSimulation, scenarios: list[Scenario], s
     st.write("")
     reel = st.toggle("Afficher en argent d'aujourd'hui (corrigé de l'inflation)")
     afficher_graphique(
-        graphiques.figure_scenarios(tableaux, devise, reel=reel),
+        png("figure_scenarios", tableaux, devise, reel=reel),
         "**Comment lire ce graphique**\n\n"
         "- La **zone grise** est l'argent que vous avez versé de votre poche.\n"
         "- L'écart entre une courbe et la zone grise, ce sont les **gains**.\n"
@@ -324,7 +338,7 @@ def onglet_backtest(params: ParametresSimulation, scenarios: list[Scenario], sai
         m[2].metric("Après impôt", formater_montant(res.capital_final - impot, devise), border=True)
 
     afficher_graphique(
-        graphiques.figure_backtest(res.courbe, reference, devise),
+        png("figure_backtest", res.courbe, reference, devise),
         "**Comment lire ce graphique**\n\n"
         "- La **courbe verte** est votre capital avec les vrais rendements.\n"
         "- La **courbe orange** suppose un rendement fixe chaque année.\n"
@@ -350,7 +364,7 @@ def onglet_backtest(params: ParametresSimulation, scenarios: list[Scenario], sai
     m[3].metric("Finissent en perte", formater_pourcentage(float(np.mean(finaux < total))), border=True,
                 help="Part des départs qui finissent avec moins que l'argent versé.")
     afficher_graphique(
-        graphiques.figure_distribution(finaux, total, devise, f"{len(fen)} départs possibles"),
+        png("figure_distribution", finaux, total, devise, f"{len(fen)} départs possibles"),
         "**Comment lire ce graphique**\n\n"
         "Chaque barre compte combien de mois de départ ont abouti à ce capital final.\n\n"
         f"L'écart entre le pire ({formater_montant(pire['capital_final'], devise)}) et le meilleur "
@@ -437,7 +451,7 @@ def onglet_montecarlo(params: ParametresSimulation, saisie: dict) -> None:
     note_impot = "Les montants des cartes sont après impôt ; la bande est avant impôt.\n\n" if fisc is not None else ""
     note_source = f"<small>Source : {source}.</small>" if source else ""
     afficher_graphique(
-        graphiques.figure_bande_mc(np.arange(params.horizon + 1), q10, q50, q90, res.total_verse, devise,
+        png("figure_bande_mc", np.arange(params.horizon + 1), q10, q50, q90, res.total_verse, devise,
                                    objectif_nominal or None),
         "**Comment lire ce graphique**\n\n"
         "- La **zone verte** contient 8 futurs sur 10 : plus elle est large, plus l'avenir est incertain.\n"
@@ -448,7 +462,7 @@ def onglet_montecarlo(params: ParametresSimulation, saisie: dict) -> None:
     )
     with st.expander("📊 Voir la répartition des 5 000 résultats"):
         afficher_graphique(
-            graphiques.figure_distribution(finaux, total, devise, "Capital final de chaque futur simulé"),
+            png("figure_distribution", finaux, total, devise, "Capital final de chaque futur simulé"),
             "Chaque barre compte combien de futurs finissent avec ce capital. "
             "La forme est étirée vers la droite : quelques futurs très chanceux tirent la moyenne vers le haut, "
             "d'où l'intérêt de regarder la **médiane**.",
@@ -476,17 +490,24 @@ def main() -> None:
     st.markdown(ENTETE, unsafe_allow_html=True)
     saisie = panneau_lateral()
     params, scenarios = construire_parametres(saisie)
+    # on_change="rerun" : seul l'onglet ouvert est calculé (les données de bourse ne sont
+    # téléchargées que si l'on ouvre le Backtest ou le bootstrap du Monte-Carlo).
     projection, historique, mc, methodo = st.tabs(
-        ["📊 Projection", "🕰️ Backtest historique", "🎲 Monte-Carlo", "📘 Méthodologie"]
+        ["📊 Projection", "🕰️ Backtest historique", "🎲 Monte-Carlo", "📘 Méthodologie"],
+        key="onglet", on_change="rerun",
     )
-    with projection:
-        onglet_projection(params, scenarios, saisie)
-    with historique:
-        onglet_backtest(params, scenarios, saisie)
-    with mc:
-        onglet_montecarlo(params, saisie)
-    with methodo:
-        onglet_methodologie()
+    if projection.open:
+        with projection:
+            onglet_projection(params, scenarios, saisie)
+    if historique.open:
+        with historique:
+            onglet_backtest(params, scenarios, saisie)
+    if mc.open:
+        with mc:
+            onglet_montecarlo(params, saisie)
+    if methodo.open:
+        with methodo:
+            onglet_methodologie()
 
 
 main()
